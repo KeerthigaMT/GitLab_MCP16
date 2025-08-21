@@ -1,0 +1,81 @@
+package tools
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+
+	"github.com/gitlab/mcp-server/config"
+	"github.com/gitlab/mcp-server/models"
+	"github.com/mark3labs/mcp-go/mcp"
+)
+
+func Postv3projectsidmilestonesHandler(cfg *config.APIConfig) func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		args, ok := request.Params.Arguments.(map[string]any)
+		if !ok {
+			return mcp.NewToolResultError("Invalid arguments object"), nil
+		}
+		idVal, ok := args["id"]
+		if !ok {
+			return mcp.NewToolResultError("Missing required path parameter: id"), nil
+		}
+		id, ok := idVal.(string)
+		if !ok {
+			return mcp.NewToolResultError("Invalid path parameter: id"), nil
+		}
+		url := fmt.Sprintf("%s/v3/projects/%s/milestones", cfg.BaseURL, id)
+		req, err := http.NewRequest("POST", url, nil)
+		if err != nil {
+			return mcp.NewToolResultErrorFromErr("Failed to create request", err), nil
+		}
+		// No authentication required for this endpoint
+		req.Header.Set("Accept", "application/json")
+
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return mcp.NewToolResultErrorFromErr("Request failed", err), nil
+		}
+		defer resp.Body.Close()
+
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			return mcp.NewToolResultErrorFromErr("Failed to read response body", err), nil
+		}
+
+		if resp.StatusCode >= 400 {
+			return mcp.NewToolResultError(fmt.Sprintf("API error: %s", body)), nil
+		}
+		// Use properly typed response
+		var result map[string]interface{}
+		if err := json.Unmarshal(body, &result); err != nil {
+			// Fallback to raw text if unmarshaling fails
+			return mcp.NewToolResultText(string(body)), nil
+		}
+
+		prettyJSON, err := json.MarshalIndent(result, "", "  ")
+		if err != nil {
+			return mcp.NewToolResultErrorFromErr("Failed to format JSON", err), nil
+		}
+
+		return mcp.NewToolResultText(string(prettyJSON)), nil
+	}
+}
+
+func CreatePostv3projectsidmilestonesTool(cfg *config.APIConfig) models.Tool {
+	tool := mcp.NewTool("post_v3_projects_id_milestones",
+		mcp.WithDescription("Create a new project milestone"),
+		mcp.WithString("id", mcp.Required(), mcp.Description("The ID of a project")),
+		mcp.WithString("title", mcp.Required(), mcp.Description("The title of the milestone")),
+		mcp.WithString("description", mcp.Description("The description of the milestone")),
+		mcp.WithString("due_date", mcp.Description("The due date of the milestone. The ISO 8601 date format (%Y-%m-%d)")),
+		mcp.WithString("start_date", mcp.Description("The start date of the milestone. The ISO 8601 date format (%Y-%m-%d)")),
+	)
+
+	return models.Tool{
+		Definition: tool,
+		Handler:    Postv3projectsidmilestonesHandler(cfg),
+	}
+}
